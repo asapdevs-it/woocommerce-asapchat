@@ -33,7 +33,24 @@ class Asapchat_Connect {
 
 	const RESULT_UNAVAILABLE = 'unavailable';
 
+	const RESULT_NOT_CONNECTED = 'not_connected';
+
 	const TRANSIENT_PREFIX = 'asapchat_connect_';
+
+	/**
+	 * One-off WP-Cron event that refreshes the config, scheduled again after every fetch (spec point 10).
+	 */
+	const CRON_HOOK = 'asapchat_refresh_config';
+
+	/**
+	 * Refresh interval when the config has no valid refresh_after.
+	 */
+	const DEFAULT_REFRESH = 86400;
+
+	/**
+	 * Shortest refresh interval, so a wrong refresh_after never makes the site ask AsapChat in a loop.
+	 */
+	const MIN_REFRESH = 300;
 
 	/**
 	 * Hooks the admin-post handlers.
@@ -44,6 +61,99 @@ class Asapchat_Connect {
 		add_action( 'admin_post_asapchat_connect_start', array( __CLASS__, 'handle_start' ) );
 		add_action( 'admin_post_asapchat_connect_callback', array( __CLASS__, 'handle_callback' ) );
 		add_action( 'admin_post_asapchat_connect_key', array( __CLASS__, 'handle_key' ) );
+		add_action( 'admin_post_asapchat_disconnect', array( __CLASS__, 'handle_disconnect' ) );
+	}
+
+	/**
+	 * "Disconnect" in the header of the connected screen (spec point 11).
+	 *
+	 * @return void
+	 */
+	public static function handle_disconnect() {
+		check_admin_referer( 'asapchat_disconnect' );
+		self::require_admin();
+
+		self::disconnect();
+
+		Asapchat_Admin::add_notice( 'disconnected' );
+		self::back_to_screen();
+	}
+
+	/**
+	 * Revokes the token in AsapChat and forgets the connection. Local settings stay.
+	 *
+	 * The site is disconnected whatever AsapChat answers, also without network.
+	 *
+	 * @return void
+	 */
+	public static function disconnect() {
+		$token = self::token();
+
+		if ( '' !== $token ) {
+			Asapchat_Api::disconnect( $token );
+		}
+
+		delete_option( self::OPTION_CONNECTION );
+		delete_option( self::OPTION_CONFIG );
+		self::unschedule_refresh();
+	}
+
+	/**
+	 * Fetches the config with the saved token and applies the answer (spec point 10).
+	 *
+	 * Runs when the plugin screen opens and from WP-Cron, never while a storefront page is served.
+	 *
+	 * @return string One of the RESULT_* constants.
+	 */
+	public static function refresh() {
+		if ( ! self::is_connected() ) {
+			self::unschedule_refresh();
+
+			return self::RESULT_NOT_CONNECTED;
+		}
+
+		$result = self::apply_config_response( Asapchat_Api::get_config( self::token() ) );
+
+		// After 401, 409 or 410 there is nothing left to refresh. Otherwise the next try comes after refresh_after.
+		if ( self::RESULT_LOST !== $result ) {
+			self::schedule_refresh( self::config() );
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Plans the next config refresh after refresh_after seconds from the config.
+	 *
+	 * @param array<string, mixed> $config Saved config.
+	 * @return void
+	 */
+	public static function schedule_refresh( $config ) {
+		$after = isset( $config['refresh_after'] ) && is_int( $config['refresh_after'] ) ? $config['refresh_after'] : 0;
+		$after = $after > 0 ? max( $after, self::MIN_REFRESH ) : self::DEFAULT_REFRESH;
+
+		self::unschedule_refresh();
+		wp_schedule_single_event( time() + $after, self::CRON_HOOK );
+	}
+
+	/**
+	 * Removes the planned config refresh.
+	 *
+	 * @return void
+	 */
+	public static function unschedule_refresh() {
+		wp_clear_scheduled_hook( self::CRON_HOOK );
+	}
+
+	/**
+	 * Whether the site has a working connection (token, status ok).
+	 *
+	 * @return bool
+	 */
+	public static function is_connected() {
+		$connection = self::connection();
+
+		return '' !== self::token() && isset( $connection['status'] ) && 'ok' === $connection['status'];
 	}
 
 	/**
@@ -359,6 +469,7 @@ class Asapchat_Connect {
 		);
 
 		self::save_config( $config );
+		self::schedule_refresh( $config );
 
 		// Local settings survive reconnecting, so they are created only once.
 		add_option( self::OPTION_SETTINGS, Asapchat_Admin::default_settings(), '', true );
@@ -426,5 +537,6 @@ class Asapchat_Connect {
 		);
 
 		delete_option( self::OPTION_CONFIG );
+		self::unschedule_refresh();
 	}
 }

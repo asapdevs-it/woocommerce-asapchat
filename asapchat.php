@@ -35,7 +35,11 @@ require_once ASAPCHAT_DIR . 'includes/class-asapchat-admin.php';
 require_once ASAPCHAT_DIR . 'includes/class-asapchat-frontend.php';
 
 register_activation_hook( __FILE__, 'asapchat_activate' );
+register_deactivation_hook( __FILE__, 'asapchat_deactivate' );
 add_action( 'before_woocommerce_init', 'asapchat_declare_wc_compatibility' );
+
+// WP-Cron runs in wp-cron.php, outside the admin, so the refresh is hooked everywhere.
+add_action( Asapchat_Connect::CRON_HOOK, array( 'Asapchat_Connect', 'refresh' ) );
 
 if ( is_admin() ) {
 	Asapchat_Admin::init();
@@ -49,10 +53,23 @@ if ( is_admin() ) {
  *
  * Activation never contacts AsapChat: nothing is sent before the user clicks
  * "Connect to AsapChat" or submits an install key (WordPress.org guideline).
+ * A site that was connected before deactivation gets its config refresh planned again.
  *
  * @return void
  */
 function asapchat_activate() {
+	if ( Asapchat_Connect::is_connected() ) {
+		Asapchat_Connect::schedule_refresh( Asapchat_Connect::config() );
+	}
+}
+
+/**
+ * Runs on plugin deactivation: removes the planned config refresh. The connection and settings stay.
+ *
+ * @return void
+ */
+function asapchat_deactivate() {
+	Asapchat_Connect::unschedule_refresh();
 }
 
 /**

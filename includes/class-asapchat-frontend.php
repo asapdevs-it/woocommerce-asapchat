@@ -44,7 +44,7 @@ class Asapchat_Frontend {
 	public static function enqueue() {
 		$chat = self::script_block( 'chat' );
 
-		if ( null === $chat || ! self::is_storefront_request() || ! self::is_connected() ) {
+		if ( null === $chat || ! self::is_storefront_request() || ! Asapchat_Connect::is_connected() ) {
 			return;
 		}
 

@@ -29,15 +29,45 @@ class Asapchat_Admin {
 	const ERROR_CODES = array( 401, 409, 410 );
 
 	/**
+	 * Notice code from the config refresh of this screen view, shown when no other notice is pending.
+	 *
+	 * @var string
+	 */
+	private static $refresh_notice = '';
+
+	/**
 	 * Hooks the screen into the admin.
 	 *
 	 * @return void
 	 */
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'register_page' ) );
+		// Before any output, so a lost connection already shows the "Error" screen.
+		add_action( 'load-' . self::HOOK_SUFFIX, array( __CLASS__, 'refresh_on_open' ) );
 		// After WooCommerce registers its admin scripts (wc-enhanced-select).
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_assets' ), 20 );
 		add_action( 'admin_post_asapchat_save', array( __CLASS__, 'handle_save' ) );
+	}
+
+	/**
+	 * Refreshes the config every time the screen opens in the "Connected" state (spec point 10).
+	 *
+	 * @return void
+	 */
+	public static function refresh_on_open() {
+		self::$refresh_notice = '';
+
+		if ( ! Asapchat_Connect::is_connected() ) {
+			return;
+		}
+
+		$result = Asapchat_Connect::refresh();
+
+		if ( Asapchat_Connect::RESULT_UNAVAILABLE === $result ) {
+			self::$refresh_notice = 'refresh_failed';
+		} elseif ( Asapchat_Connect::RESULT_UPDATE_PLUGIN === $result ) {
+			self::$refresh_notice = 'update_plugin';
+		}
 	}
 
 	/**
@@ -151,9 +181,15 @@ class Asapchat_Admin {
 		$state      = self::screen_state( $connection, $config );
 		$home_url   = home_url( '/' );
 
+		// A notice after an action (connected, saved...) wins over the one from the refresh.
+		$notice = self::take_notice();
+		if ( null === $notice && '' !== self::$refresh_notice ) {
+			$notice = self::notice_message( self::$refresh_notice );
+		}
+
 		$view = array(
 			'state'          => $state,
-			'notice'         => self::take_notice(),
+			'notice'         => $notice,
 			'home_url'       => $home_url,
 			'logo_url'       => ASAPCHAT_URL . 'admin/img/asapchat-logo-white.svg',
 			'admin_post_url' => admin_url( 'admin-post.php' ),
